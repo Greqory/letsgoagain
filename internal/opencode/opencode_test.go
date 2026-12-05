@@ -244,3 +244,32 @@ func TestEvents(t *testing.T) {
 		t.Fatal("limit not recognised in the streamed event")
 	}
 }
+
+func TestReadPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "pw")
+	if _, err := ReadPasswordFile(file); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	write := func(content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(file, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("hunter2\n", 0o600)
+	if pw, err := ReadPasswordFile(file); err != nil || pw != "hunter2" {
+		t.Fatalf("%q, %v", pw, err)
+	}
+	write("hunter2\n", 0o640)
+	if _, err := ReadPasswordFile(file); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("group-readable: %v", err)
+	}
+	write("  \n", 0o600)
+	if _, err := ReadPasswordFile(file); err == nil {
+		t.Fatal("empty file accepted")
+	}
+}

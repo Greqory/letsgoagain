@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Greqory/letsgoagain/internal/daemon"
 	"github.com/Greqory/letsgoagain/internal/fakemeridian"
 	"github.com/Greqory/letsgoagain/internal/state"
 )
@@ -47,7 +48,7 @@ func newDoctorWorld(t *testing.T) *doctorWorld {
 	}))
 	t.Cleanup(w.service.Close)
 	servicePath := filepath.Join(dir, "service.json")
-	writeFile(t, servicePath, fmt.Sprintf(`{"url":%q,"version":"2.3.0","pid":1,"password":"pw"}`, w.service.URL))
+	writeFile(t, servicePath, fmt.Sprintf(`{"url":%q,"version":"2.4.0","pid":1,"password":"pw"}`, w.service.URL))
 
 	m := &fakemeridian.Server{}
 	util, resets := 0.52, time.Date(2026, 11, 14, 3, 30, 0, 0, time.Local).UnixMilli()
@@ -89,7 +90,7 @@ func TestDoctorAllGood(t *testing.T) {
 		t.Fatalf("failures %d:\n%s", failures, out)
 	}
 	for _, want := range []string{
-		"ok    letsgoagain", "ok    OpenCode         " + w.service.URL + ", OpenCode 2.3.0", "ok    event stream     subscribed",
+		"ok    letsgoagain", "ok    OpenCode         " + w.service.URL + ", OpenCode 2.4.0", "ok    event stream     subscribed",
 		"ok    meridian         meridian 1.79.0 (tested: 1.79); five_hour 52% (resets Sat 03:30)", "ok    service          active\n",
 		"ok    daemon           answering, 1 open stops, 2 tracked",
 	} {
@@ -114,8 +115,8 @@ func TestDoctorProblems(t *testing.T) {
 			writeFile(t, w.d.servicePath, fmt.Sprintf(`{"url":%q,"password":"nope"}`, w.service.URL))
 		}, "not answering", 2},
 		{"newer OpenCode", func(w *doctorWorld) {
-			writeFile(t, w.d.servicePath, fmt.Sprintf(`{"url":%q,"version":"2.4.0","password":"pw"}`, w.service.URL))
-		}, "OpenCode 2.4.0 is newer than the tested 2.3", 0},
+			writeFile(t, w.d.servicePath, fmt.Sprintf(`{"url":%q,"version":"2.5.0","password":"pw"}`, w.service.URL))
+		}, "OpenCode 2.5.0 is newer than the tested 2.4", 0},
 		{"event stream refused", func(w *doctorWorld) { w.events = http.StatusInternalServerError }, "FAIL  event stream     event stream: status 500", 1},
 		{"meridian down", func(w *doctorWorld) { w.d.meridianURL = "http://127.0.0.1:1" }, "WARN  meridian", 0},
 		{"not installed", func(w *doctorWorld) { w.d.unitPath += ".missing" }, "FAIL  service          not installed; run: letsgoagain install", 1},
@@ -162,5 +163,23 @@ func TestUnitExec(t *testing.T) {
 		if bin, dry := unitExec(tt.unit); bin != tt.bin || dry != tt.dryRun {
 			t.Errorf("got %q %v, want %q %v for:\n%s", bin, dry, tt.bin, tt.dryRun, tt.unit)
 		}
+	}
+}
+
+func TestDoctorExtraServers(t *testing.T) {
+	w := newDoctorWorld(t)
+	w.d.servers = func() ([]daemon.ServerInfo, error) {
+		return []daemon.ServerInfo{{Name: "service", Connected: true}, {Name: "127.0.0.1:4096", Connected: true}, {Name: "127.0.0.1:5000"}}, nil
+	}
+	out, failures := w.run(t)
+	if failures != 1 || !strings.Contains(out, "ok    OpenCode 127.0.0.1:4096 daemon is subscribed") ||
+		!strings.Contains(out, "FAIL  OpenCode 127.0.0.1:5000 the daemon cannot reach it") {
+		t.Fatalf("failures %d:\n%s", failures, out)
+	}
+	w.d.servers = func() ([]daemon.ServerInfo, error) {
+		return []daemon.ServerInfo{{Name: "service", Connected: true}}, nil
+	}
+	if out, failures := w.run(t); failures != 0 || strings.Contains(out, "subscribed to its events") {
+		t.Fatalf("one server only: %d\n%s", failures, out)
 	}
 }

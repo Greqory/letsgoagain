@@ -43,7 +43,7 @@ func (d *Daemon) control(ctx context.Context, r request) reply {
 		return reply{Overview: d.overview(ctx)}
 	case "resume":
 		if d.api == nil {
-			return reply{Error: "the OpenCode service is not reachable"}
+			return reply{Error: "no OpenCode server is reachable"}
 		}
 		var targets []*state.Stop
 		for _, st := range d.st.Sorted() {

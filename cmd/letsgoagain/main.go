@@ -22,10 +22,11 @@ const usage = `letsgoagain: let's go again after a Claude usage limit.
 
 Usage:
   letsgoagain daemon [--dry-run] [--no-notice] [--meridian URL] [--message TEXT]
+                     [--server URL ... --server-password-file FILE]
   letsgoagain status [--all] [--12h] [--no-update-check]
   letsgoagain doctor [--meridian URL]
   letsgoagain resume-now [SESSION_ID | --all]
-  letsgoagain install [--dry-run] [--no-notice]
+  letsgoagain install [--dry-run] [--no-notice] [--server URL ... --server-password-file FILE]
   letsgoagain uninstall
   letsgoagain update [--check]
   letsgoagain version
@@ -83,7 +84,12 @@ func runDaemon(args []string) error {
 	noNotice := fs.Bool("no-notice", false, "no \"continues automatically at …\" line in the TUI")
 	meridianURL := fs.String("meridian", meridian.DefaultURL, "meridian proxy URL (for the quota)")
 	message := fs.String("message", daemon.DefaultMessage, "text a resumed session receives")
+	var servers serverOpts
+	servers.register(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := servers.validate(); err != nil {
 		return err
 	}
 	dir, err := stateDir()
@@ -111,18 +117,12 @@ func runDaemon(args []string) error {
 	d, err := daemon.New(daemon.Config{
 		StatePath: filepath.Join(dir, "state.json"),
 		Version:   currentVersion(),
-		Connect: func() (daemon.API, error) {
-			s, err := opencode.ReadService(servicePath)
-			if err != nil {
-				return nil, err
-			}
-			return opencode.NewClient(s), nil
-		},
-		Quota:    meridian.NewClient(*meridianURL),
-		Log:      logger,
-		DryRun:   *dryRun,
-		NoNotice: *noNotice,
-		Message:  *message,
+		Sources:   servers.sources(servicePath),
+		Quota:     meridian.NewClient(*meridianURL),
+		Log:       logger,
+		DryRun:    *dryRun,
+		NoNotice:  *noNotice,
+		Message:   *message,
 	})
 	if err != nil {
 		return err

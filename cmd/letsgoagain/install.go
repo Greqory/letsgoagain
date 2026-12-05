@@ -61,7 +61,12 @@ func runInstall(w io.Writer, args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "install the daemon in dry-run mode (records, sends nothing)")
 	noNotice := fs.Bool("no-notice", false, "no \"continues automatically at …\" line in the TUI")
+	var servers serverOpts
+	servers.register(fs)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := servers.validate(); err != nil {
 		return err
 	}
 	var flags []string
@@ -71,6 +76,7 @@ func runInstall(w io.Writer, args []string) error {
 	if *noNotice {
 		flags = append(flags, "--no-notice")
 	}
+	flags = append(flags, servers.flags()...)
 	binary, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("own path: %w", err)

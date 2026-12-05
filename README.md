@@ -22,7 +22,7 @@ Continue where you left off."**, and carries on. It's like typing it yourself, w
 
 LetsGoAgain is built for one setup and does that one well:
 
-- **[OpenCode](https://opencode.ai) v2** (tested with 2.3.0). `opencode --version` must say 2.x: the
+- **[OpenCode](https://opencode.ai) v2** (tested with 2.4.5). `opencode --version` must say 2.x: the
   plain installer still installs OpenCode 1; OpenCode 2 comes from
   `curl -fsSL https://opencode.ai/v2/install | bash`.
 - **Claude Max through [meridian](https://github.com/rynfar/meridian)**, usually via the
@@ -140,6 +140,28 @@ weekly limit turns out to be the one that's spent), the line changes with it. It
 the session continues, so your agent never sees it. If you don't want the line:
 `letsgoagain install --no-notice`.
 
+### Sessions in another app (T3 Code and similar)
+
+Some apps start an OpenCode server of their own instead of using the shared service, so their sessions
+are invisible to LetsGoAgain: `status` shows "no session is running" while they work. (All servers share
+one session database, but each runs, and reports limit stops for, only its own sessions.)
+
+Point the app at one stable server and tell LetsGoAgain about it. For example, a systemd unit that runs
+`opencode serve --hostname 127.0.0.1 --port 4096` with `OPENCODE_SERVER_PASSWORD` set:
+
+1. In the app, set the OpenCode server URL (`http://127.0.0.1:4096`) and that password.
+2. Put the password in a file only you can read, and install the daemon with the server:
+
+```sh
+install -m 600 /dev/null ~/.config/letsgoagain/server-password   # create ~/.config/letsgoagain first
+# write the password into it, then:
+letsgoagain install --server http://127.0.0.1:4096 --server-password-file ~/.config/letsgoagain/server-password
+```
+
+The path must be absolute (use the full path if your shell doesn't expand `~`). `--server` can be given
+several times, all with the same password file. `status` then lists the servers it follows, and `doctor` checks that each
+one is connected. A resume always goes to the server that ran the session.
+
 ### Already at the limit? Queue tonight's work anyway
 
 It's late, you just hit the limit, and you want the night's window for a big batch. You don't need to
@@ -219,7 +241,7 @@ Start with `letsgoagain doctor`: one line per dependency, and a hint for each on
 
 ```
 ok    letsgoagain      v0.2.0 (/home/you/.local/bin/letsgoagain)
-ok    OpenCode         http://127.0.0.1:49374, OpenCode 2.3.0 (tested: 2.3)
+ok    OpenCode         http://127.0.0.1:49374, OpenCode 2.4.5 (tested: 2.4)
 ok    event stream     subscribed
 ok    meridian         meridian 1.79.0 (tested: 1.79); five_hour 51% (resets Sat 15:29); seven_day 65% (resets Mon 02:59)
 ok    service          active

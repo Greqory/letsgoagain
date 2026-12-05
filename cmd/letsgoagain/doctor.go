@@ -25,8 +25,9 @@ type doctor struct {
 	servicePath string
 	meridianURL string
 	unitPath    string
-	isActive    func() (string, error)       // systemctl --user is-active
-	status      func() ([]state.Stop, error) // the daemon's control socket
+	isActive    func() (string, error)              // systemctl --user is-active
+	status      func() ([]state.Stop, error)        // the daemon's control socket
+	servers     func() ([]daemon.ServerInfo, error) // the OpenCode servers the daemon follows
 	timeout     time.Duration
 }
 
@@ -74,6 +75,14 @@ func runDoctor(w io.Writer, args []string) error {
 			}
 			return daemon.NewControl(socket).Status()
 		},
+		servers: func() ([]daemon.ServerInfo, error) {
+			socket, err := daemon.DefaultSocketPath()
+			if err != nil {
+				return nil, err
+			}
+			ov, err := daemon.NewControl(socket).Overview()
+			return ov.Servers, err
+		},
 	}
 	if failures := d.run(context.Background(), w); failures > 0 {
 		return fmt.Errorf("%d check(s) failed", failures)
@@ -111,6 +120,7 @@ func (d doctor) run(ctx context.Context, w io.Writer) (failures int) {
 			}
 		}
 		report("daemon", pass, fmt.Sprintf("answering, %d open stops, %d tracked", open, len(stops)))
+		d.checkServers(report)
 	}
 	return failures
 }
@@ -144,6 +154,25 @@ func (d doctor) checkOpenCode(ctx context.Context, svc opencode.Service, report 
 		err = fmt.Errorf("no answer within %s", d.timeout)
 	}
 	report("event stream", fail, err.Error())
+}
+
+// checkServers reports the extra OpenCode servers (--server) as the daemon sees them; the shared service
+// is checked above.
+func (d doctor) checkServers(report func(string, verdict, string)) {
+	if d.servers == nil {
+		return
+	}
+	servers, err := d.servers()
+	if err != nil || len(servers) < 2 {
+		return
+	}
+	for _, s := range servers[1:] {
+		if s.Connected {
+			report("OpenCode "+s.Name, pass, "daemon is subscribed to its events")
+		} else {
+			report("OpenCode "+s.Name, fail, "the daemon cannot reach it (wrong URL or password file?); see the log: ~/.local/state/letsgoagain/letsgoagain.log")
+		}
+	}
 }
 
 func (d doctor) checkMeridian(ctx context.Context, report func(string, verdict, string)) {

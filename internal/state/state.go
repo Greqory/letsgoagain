@@ -43,7 +43,9 @@ type Stop struct {
 	StoppedAt time.Time `json:"stoppedAt"`
 	// MessageID is the failed assistant message: while it is the session's newest real message (idle
 	// entries aside, opencode.StopOf), nobody went on.
-	MessageID  string    `json:"messageID"`
+	MessageID string `json:"messageID"`
+	// Server names the OpenCode server that ran the session when it failed: the resume goes there.
+	Server     string    `json:"server,omitempty"`
 	RetryAfter int       `json:"retryAfter,omitempty"`
 	NextAt     time.Time `json:"nextAt"`
 	Source     string    `json:"source"`
@@ -157,6 +159,7 @@ type Limit struct {
 	Directory  string
 	StoppedAt  time.Time
 	MessageID  string
+	Server     string
 	RetryAfter int
 }
 
@@ -173,6 +176,7 @@ func (s *State) RecordLimit(l Limit, now time.Time, plan func() reset.Plan) (*St
 	}
 	st.Title, st.Directory = l.Title, l.Directory
 	st.StoppedAt, st.MessageID, st.RetryAfter = l.StoppedAt, l.MessageID, l.RetryAfter
+	st.Server = l.Server
 	st.UpdatedAt = now
 	if st.Attempts >= MaxAttempts {
 		st.Status, st.Note = Failed, fmt.Sprintf("still limited after %d resumes", st.Attempts)

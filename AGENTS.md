@@ -11,7 +11,7 @@ limit resets and then tells the same session to continue. "Let's go again!", eve
 
 It replaces `unsnooze` for one narrow setup, the user's, and does that one well:
 
-- **OpenCode v2** (2.3.0 measured) is the only agent. No Claude Code, Codex or others.
+- **OpenCode v2** (2.3.0 measured, end-to-end run passes on 2.4.5, 2026-12-05) is the only agent. No Claude Code, Codex or others.
 - **Claude Max via the meridian proxy**: the OpenCode plugin `opencode-with-claude` starts meridian
   (`@rynfar/meridian`, 1.79.0 measured) on `127.0.0.1:3456`, and `~/.config/opencode/opencode.json` points
   the `anthropic` provider there. meridian drives Claude Code underneath.
@@ -80,8 +80,18 @@ Out of scope: other agents, other providers, multiple machines, GUI, telemetry, 
 
 One Go program, `letsgoagain`, no OpenCode plugin.
 
-- `letsgoagain daemon [--dry-run]`: runs as a systemd user service.
-  1. Reads `service.json`, connects to the service, subscribes to `session.execution.failed|succeeded`
+- `letsgoagain daemon [--dry-run] [--server URL ... --server-password-file FILE]`: runs as a systemd user service.
+  1. Follows one or more servers (`daemon.Source`): the shared service (`service.json`, always) and any
+     `--server URL` with `--server-password-file FILE` (user, 2026-12-05: T3 Code starts its own private
+     `opencode serve` per app start, with its own port and password, so its sessions never reach the shared
+     service; its Settings → Providers → OpenCode has a Server URL and password, and the user points it at
+     `opencode.service` on :4096). All servers share **one session database** (measured 2026-12-05: the
+     service and :4096 list the same sessions) but each process has its own event stream and its own
+     "active" set. So `internal/daemon/router.go` reads a session's data from any server, asks **all**
+     of them whether it runs, and sends prompt and notice to the server where the failure event came
+     from (stored as `Stop.Server`, so it survives a restart; if that server is gone, any connected one).
+     Each source reconnects on its own and rereads `service.json` / the password file (mode 600 required)
+     each time. Connects to the service, subscribes to `session.execution.failed|succeeded`
      (not `started`: §2, empty executions). Reconnects (re-reading `service.json`) every 30 s when the
      service is down or restarted.
   2. On every (re)connect, logs the OpenCode version (from `service.json`) and meridian's (the `version`
@@ -114,7 +124,7 @@ One Go program, `letsgoagain`, no OpenCode plugin.
   hint; exit 1 on a FAIL. Reads only; never prints the service password or meridian's `/health` (it holds
   the account's email).
 - `letsgoagain resume-now [sessionID | --all]`: resume without waiting for the reset.
-- `letsgoagain install [--dry-run] [--no-notice]` / `uninstall`: write, enable and remove the systemd user
+- `letsgoagain install [--dry-run] [--no-notice] [--server URL ... --server-password-file FILE]` / `uninstall`: write, enable and remove the systemd user
   unit (the flags go to the daemon's `ExecStart`); idempotent.
 - `letsgoagain update [--check]` / `version`: replace the binary with the latest GitHub release (checksum
   verified against the release's `checksums.txt`, atomic rename, service restarted); only when the user
@@ -197,7 +207,7 @@ A reset time gets a 60 s margin before the resume.
 - Go 1.27 (installed: go1.27.3 linux/amd64), standard library only.
 - Layout: `cmd/letsgoagain/` (main, subcommands); `internal/opencode` (service discovery, API client, event
   stream, limit-error parsing), `internal/meridian` (quota), `internal/state` (stops and their file),
-  `internal/reset` (reset-time decision), `internal/daemon` (event loop, scheduler, control socket),
+  `internal/reset` (reset-time decision), `internal/daemon` (event loop, scheduler, control socket, `router.go`: one API over all followed servers),
   `internal/update` (self-update from GitHub releases), `internal/compat` (the tested OpenCode and
   meridian versions: raise `TestedOpenCode` after `tools/sandbox/e2e.py` passes on a new OpenCode,
   `TestedMeridian` after a real limit stop worked with a new meridian, and the measured versions in §1),

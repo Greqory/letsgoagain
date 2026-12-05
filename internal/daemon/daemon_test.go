@@ -271,7 +271,7 @@ func newHarnessWith(t *testing.T, configure func(*Config)) *harness {
 	h := &harness{t: t, api: newFakeAPI(), quota: &fakeQuota{}, now: stopTime.Add(5 * time.Second), log: &bytes.Buffer{}}
 	cfg := Config{
 		StatePath: filepath.Join(t.TempDir(), "state.json"),
-		Connect:   func() (API, error) { return h.api, nil },
+		Sources:   []Source{{Name: "service", Connect: func() (Server, error) { return h.api, nil }}},
 		Quota:     h.quota,
 		Log:       log.New(h.log, "", 0),
 		Now:       func() time.Time { return h.now },
@@ -282,7 +282,7 @@ func newHarnessWith(t *testing.T, configure func(*Config)) *harness {
 		t.Fatal(err)
 	}
 	h.d = d
-	d.handle(context.Background(), connected{h.api})
+	d.handle(context.Background(), connected{"service", h.api})
 	return h
 }
 
@@ -292,7 +292,7 @@ func (h *harness) event(typ, id string) {
 	if typ == opencode.EventExecutionFailed {
 		ev.Data.Error = json.RawMessage(limitErr)
 	}
-	h.d.handle(context.Background(), eventMsg{ev})
+	h.d.handle(context.Background(), eventMsg{"service", ev})
 }
 
 func (h *harness) at(t time.Time) {
@@ -447,7 +447,7 @@ func TestIgnoresChildAndOtherFailures(t *testing.T) {
 	ev := opencode.Event{Type: opencode.EventExecutionFailed}
 	ev.Data.SessionID = "ses_other"
 	ev.Data.Error = json.RawMessage(`{"type":"aborted","message":"Step interrupted"}`)
-	h.d.handle(context.Background(), eventMsg{ev})
+	h.d.handle(context.Background(), eventMsg{"service", ev})
 	if len(h.d.st.Stops) != 0 {
 		t.Fatalf("stops %+v", h.d.st.Stops)
 	}
@@ -527,12 +527,12 @@ func TestEmptyRunAfterTheStop(t *testing.T) {
 		h := newHarness(t, false)
 		h.api.addFailed("ses_a", "", stopTime)
 		h.api.emptyRun("ses_a", stopTime.Add(5*time.Millisecond))
-		h.d.handle(context.Background(), connected{h.api})
+		h.d.handle(context.Background(), connected{"service", h.api})
 		st := h.stop("ses_a")
 		if st.Status != state.Waiting || !st.StoppedAt.Equal(stopTime) {
 			t.Fatalf("stop %+v", st)
 		}
-		h.d.handle(context.Background(), connected{h.api}) // a later scan leaves it alone
+		h.d.handle(context.Background(), connected{"service", h.api}) // a later scan leaves it alone
 		if st.Status != state.Waiting || strings.Count(h.log.String(), "limit stop recorded") != 1 {
 			t.Fatalf("stop %+v; log:\n%s", st, h.log)
 		}
@@ -583,12 +583,12 @@ func TestUnreachableOrGone(t *testing.T) {
 	h.event(opencode.EventExecutionFailed, "ses_a")
 	due := h.stop("ses_a").NextAt
 
-	h.d.handle(context.Background(), disconnected{})
+	h.d.handle(context.Background(), disconnected{"service"})
 	h.at(due)
 	if st := h.stop("ses_a"); st.Status != state.Waiting {
 		t.Fatalf("disconnected: %+v", st)
 	}
-	h.d.handle(context.Background(), connected{h.api})
+	h.d.handle(context.Background(), connected{"service", h.api})
 	h.api.promptErr = errors.New("status 500")
 	h.at(due.Add(time.Minute))
 	if st := h.stop("ses_a"); st.Status != state.Waiting || h.api.promptCount() != 0 || !st.NextAt.After(h.now) {
@@ -607,16 +607,16 @@ func TestScanOnConnect(t *testing.T) {
 	h.api.addFailed("ses_recent", "", stopTime)
 	h.api.addFailed("ses_old", "", stopTime.Add(-13*time.Hour))
 	h.api.addFailedWith("ses_other", "", stopTime, `{"type":"aborted","message":"Step interrupted"}`)
-	h.d.handle(context.Background(), connected{h.api})
+	h.d.handle(context.Background(), connected{"service", h.api})
 	if len(h.d.st.Stops) != 1 || h.d.st.Stops["ses_recent"] == nil {
 		t.Fatalf("stops %+v", h.d.st.Stops)
 	}
-	h.d.handle(context.Background(), connected{h.api}) // a reconnect sees the same failure
+	h.d.handle(context.Background(), connected{"service", h.api}) // a reconnect sees the same failure
 	if strings.Count(h.log.String(), "limit stop recorded") != 1 {
 		t.Fatalf("recorded twice:\n%s", h.log)
 	}
 	h.api.goesOn("ses_recent", stopTime.Add(30*time.Minute))
-	h.d.handle(context.Background(), connected{h.api})
+	h.d.handle(context.Background(), connected{"service", h.api})
 	if st := h.stop("ses_recent"); st.Status != state.MovedOn {
 		t.Fatalf("after someone went on, seen by the scan: %+v", st)
 	}
@@ -714,7 +714,7 @@ func TestProbeNotice(t *testing.T) {
 	ev := opencode.Event{Type: opencode.EventExecutionFailed}
 	ev.Data.SessionID = "ses_a"
 	ev.Data.Error = json.RawMessage(noRetryAfter)
-	h.d.handle(context.Background(), eventMsg{ev})
+	h.d.handle(context.Background(), eventMsg{"service", ev})
 	want := "LetsGoAgain · Claude limit reached · reset unknown, checking again " + h.stop("ses_a").NextAt.Local().Format("Mon 15:04")
 	if got := h.api.inboxDescriptions(); len(got) != 1 || got[0] != want {
 		t.Fatalf("got %v, want %q", got, want)
@@ -727,26 +727,26 @@ func TestVersionNotes(t *testing.T) {
 		t.Fatalf("log:\n%s", h.log)
 	}
 	h.log.Reset()
-	h.api.version, h.quota.version = "2.3.0", "1.79.0"
-	h.d.handle(context.Background(), connected{h.api})
-	if got := h.log.String(); !strings.Contains(got, "OpenCode 2.3.0 (tested: 2.3)") || !strings.Contains(got, "meridian 1.79.0 (tested: 1.79)") || strings.Contains(got, "warning") {
+	h.api.version, h.quota.version = "2.4.0", "1.79.0"
+	h.d.handle(context.Background(), connected{"service", h.api})
+	if got := h.log.String(); !strings.Contains(got, "OpenCode 2.4.0 (tested: 2.4)") || !strings.Contains(got, "meridian 1.79.0 (tested: 1.79)") || strings.Contains(got, "warning") {
 		t.Fatalf("tested versions:\n%s", got)
 	}
 	h.log.Reset()
-	h.d.handle(context.Background(), connected{h.api})
-	if strings.Contains(h.log.String(), "OpenCode 2.3.0") {
+	h.d.handle(context.Background(), connected{"service", h.api})
+	if strings.Contains(h.log.String(), "OpenCode 2.4.0") {
 		t.Fatalf("a reconnect with the same versions logged them again:\n%s", h.log)
 	}
-	h.api.version = "2.4.1"
-	h.d.handle(context.Background(), connected{h.api})
-	if !strings.Contains(h.log.String(), "warning: OpenCode 2.4.1 is newer than the tested 2.3") {
+	h.api.version = "2.5.1"
+	h.d.handle(context.Background(), connected{"service", h.api})
+	if !strings.Contains(h.log.String(), "warning: OpenCode 2.5.1 is newer than the tested 2.4") {
 		t.Fatalf("newer version:\n%s", h.log)
 	}
 }
 
 func TestOverview(t *testing.T) {
 	h := newHarness(t, true)
-	h.api.version = "2.3.0"
+	h.api.version = "2.4.0"
 	busySince := stopTime.Add(-90 * time.Minute)
 	h.api.goesOn("ses_b_run", stopTime.Add(-3*time.Hour))
 	h.api.goesOn("ses_a_run", stopTime.Add(-3*time.Hour))
@@ -762,7 +762,7 @@ func TestOverview(t *testing.T) {
 	h.quota.q = meridian.Quota{Buckets: []meridian.Bucket{{Type: "five_hour", Status: "allowed", ResetsAt: &ms}}}
 
 	ov := h.d.overview(context.Background())
-	if !ov.Connected || ov.OpenCode != "2.3.0" || !ov.DryRun || ov.ListeningErr != "" {
+	if !ov.Connected || ov.OpenCode != "2.4.0" || !ov.DryRun || ov.ListeningErr != "" {
 		t.Fatalf("overview: %+v", ov)
 	}
 	// Roots only (not the subagent, not the session that finished between the two calls), by title.
@@ -780,7 +780,7 @@ func TestOverview(t *testing.T) {
 		t.Fatalf("errors: %+v", ov)
 	}
 
-	h.d.handle(context.Background(), disconnected{})
+	h.d.handle(context.Background(), disconnected{"service"})
 	ov = h.d.overview(context.Background())
 	if ov.Connected || ov.OpenCode != "" || len(ov.Listening) != 0 || ov.ListeningErr != "" {
 		t.Fatalf("disconnected: %+v", ov)

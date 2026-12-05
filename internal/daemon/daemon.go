@@ -32,7 +32,6 @@ type API interface {
 	Prompt(ctx context.Context, id, text string) error
 	AddNotice(ctx context.Context, id, description, text string) (string, error)
 	CancelNotice(ctx context.Context, id, inboxID string) error
-	Events(ctx context.Context, types []string, connected func(), handle func(opencode.Event) error) error
 	Version() string
 }
 
@@ -50,7 +49,7 @@ type versioned interface {
 type Config struct {
 	StatePath  string
 	Version    string
-	Connect    func() (API, error) // reads service.json afresh each time
+	Sources    []Source // the servers to follow; the first is normally the shared service
 	Quota      Quota
 	Log        *log.Logger
 	DryRun     bool
@@ -84,14 +83,21 @@ func (c *Config) defaults() {
 type Daemon struct {
 	cfg      Config
 	st       *state.State
-	api      API // nil while the service is unreachable
+	pool     *router
+	api      API // the pool while at least one server is connected, else nil
 	msgs     chan any
-	versions string // the last logged version notes, so a reconnect logs only changes
+	versions map[string]string // per server: the last logged version notes, so a reconnect logs only changes
 }
 
-type connected struct{ api API }
-type disconnected struct{}
-type eventMsg struct{ ev opencode.Event }
+type connected struct {
+	src string
+	api Server
+}
+type disconnected struct{ src string }
+type eventMsg struct {
+	src string
+	ev  opencode.Event
+}
 type tick struct{}
 
 // New loads the state and builds a daemon.
@@ -101,7 +107,17 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Daemon{cfg: cfg, st: st, msgs: make(chan any, 64)}, nil
+	names := make([]string, len(cfg.Sources))
+	for i, s := range cfg.Sources {
+		names[i] = s.Name
+	}
+	d := &Daemon{cfg: cfg, st: st, pool: newRouter(names), msgs: make(chan any, 64), versions: map[string]string{}}
+	for id, stop := range st.Stops {
+		if stop.Open() {
+			d.pool.setOwner(id, stop.Server)
+		}
+	}
+	return d, nil
 }
 
 // Run watches until ctx ends.
@@ -111,7 +127,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		mode = "dry run: recording only"
 	}
 	d.cfg.Log.Printf("started %s (%s), %d open stops", d.cfg.Version, mode, d.openCount())
-	go d.connectLoop(ctx)
+	for _, src := range d.cfg.Sources {
+		go d.connectLoop(ctx, src)
+	}
 	go d.tickLoop(ctx)
 	for {
 		select {
@@ -150,26 +168,26 @@ func (d *Daemon) tickLoop(ctx context.Context) {
 // continuation shows in the messages by the time it succeeds or fails.
 var eventTypes = []string{opencode.EventExecutionFailed, opencode.EventExecutionSucceeded}
 
-func (d *Daemon) connectLoop(ctx context.Context) {
+func (d *Daemon) connectLoop(ctx context.Context, src Source) {
 	lastErr := ""
 	for ctx.Err() == nil {
-		api, err := d.cfg.Connect()
+		api, err := src.Connect()
 		if err == nil {
 			err = api.Events(ctx, eventTypes,
-				func() { lastErr = ""; d.send(ctx, connected{api}) },
+				func() { lastErr = ""; d.send(ctx, connected{src.Name, api}) },
 				func(ev opencode.Event) error {
-					if !d.send(ctx, eventMsg{ev}) {
+					if !d.send(ctx, eventMsg{src.Name, ev}) {
 						return ctx.Err()
 					}
 					return nil
 				})
-			d.send(ctx, disconnected{})
+			d.send(ctx, disconnected{src.Name})
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		if msg := err.Error(); msg != lastErr {
-			d.cfg.Log.Printf("OpenCode service unreachable, retrying every %s: %v", d.cfg.Reconnect, err)
+			d.cfg.Log.Printf("OpenCode %s unreachable, retrying every %s: %v", src.Name, d.cfg.Reconnect, err)
 			lastErr = msg
 		}
 		select {
@@ -182,14 +200,24 @@ func (d *Daemon) connectLoop(ctx context.Context) {
 func (d *Daemon) handle(ctx context.Context, m any) {
 	switch m := m.(type) {
 	case connected:
-		d.api = m.api
-		d.cfg.Log.Printf("connected to the OpenCode service")
-		d.logVersions(ctx)
+		d.pool.set(m.src, m.api)
+		d.api = d.pool
+		if m.src == "service" {
+			d.cfg.Log.Printf("connected to the OpenCode service")
+		} else {
+			d.cfg.Log.Printf("connected to OpenCode server %s", m.src)
+		}
+		d.logVersions(ctx, m.src, m.api)
 		d.scan(ctx)
 	case disconnected:
-		d.api = nil
+		d.pool.set(m.src, nil)
+		if len(d.pool.connected()) == 0 {
+			d.api = nil
+		} else {
+			d.cfg.Log.Printf("lost OpenCode %s; still following %s", m.src, strings.Join(d.pool.connected(), ", "))
+		}
 	case eventMsg:
-		d.event(ctx, m.ev)
+		d.event(ctx, m.src, m.ev)
 	case tick:
 		d.due(ctx)
 	case request:
@@ -198,11 +226,12 @@ func (d *Daemon) handle(ctx context.Context, m any) {
 	d.save()
 }
 
-func (d *Daemon) event(ctx context.Context, ev opencode.Event) {
+func (d *Daemon) event(ctx context.Context, src string, ev opencode.Event) {
 	id := ev.Data.SessionID
 	if d.api == nil {
 		return
 	}
+	d.pool.setOwner(id, src)
 	switch ev.Type {
 	case opencode.EventExecutionSucceeded:
 		// Not proof that the session went on: OpenCode sometimes runs an empty execution right after a
@@ -274,7 +303,7 @@ func (d *Daemon) checkWentOn(ctx context.Context, st *state.Stop) {
 
 // logVersions notes the running OpenCode and meridian versions, with a warning when they differ from the
 // tested ones; only when that changed since the last connect.
-func (d *Daemon) logVersions(ctx context.Context) {
+func (d *Daemon) logVersions(ctx context.Context, src string, api Server) {
 	notes := []string{}
 	add := func(name, running, tested string) {
 		note, ok := compat.Check(name, running, tested)
@@ -283,7 +312,13 @@ func (d *Daemon) logVersions(ctx context.Context) {
 		}
 		notes = append(notes, note)
 	}
-	add("OpenCode", d.api.Version(), compat.TestedOpenCode)
+	if !d.noVersion(src) {
+		name := "OpenCode"
+		if len(d.cfg.Sources) > 1 {
+			name += " " + src
+		}
+		add(name, api.Version(), compat.TestedOpenCode)
+	}
 	if v, ok := d.cfg.Quota.(versioned); ok {
 		running, err := v.Version(ctx)
 		if err != nil {
@@ -293,13 +328,22 @@ func (d *Daemon) logVersions(ctx context.Context) {
 		}
 	}
 	joined := strings.Join(notes, "\n")
-	if joined == d.versions {
+	if joined == d.versions[src] {
 		return
 	}
-	d.versions = joined
+	d.versions[src] = joined
 	for _, n := range notes {
 		d.cfg.Log.Print(n)
 	}
+}
+
+func (d *Daemon) noVersion(src string) bool {
+	for _, s := range d.cfg.Sources {
+		if s.Name == src {
+			return s.NoVersion
+		}
+	}
+	return false
 }
 
 // scan finds limit stops that happened while the daemon was not listening.
@@ -338,6 +382,7 @@ func (d *Daemon) record(ctx context.Context, sess opencode.Session, stop opencod
 	stoppedAt := time.UnixMilli(stop.At)
 	lim := state.Limit{SessionID: sess.ID, Title: sess.Title, Directory: sess.Location.Directory,
 		StoppedAt: stoppedAt, MessageID: stop.MessageID, RetryAfter: stop.Limit.RetryAfter}
+	lim.Server = d.pool.ownerOf(sess.ID)
 	st, isNew := d.st.RecordLimit(lim, now, func() reset.Plan {
 		return reset.Initial(now, stoppedAt, stop.Limit.RetryAfter, d.exhausted(ctx))
 	})

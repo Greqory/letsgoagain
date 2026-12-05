@@ -20,11 +20,19 @@ type Listener struct {
 	Since     time.Time `json:"since,omitempty"` // when its current run began, if known
 }
 
+// ServerInfo is one OpenCode server the daemon follows.
+type ServerInfo struct {
+	Name      string `json:"name"`
+	Connected bool   `json:"connected"`
+	Version   string `json:"version,omitempty"`
+}
+
 // Overview is everything `letsgoagain status` shows that the daemon knows.
 type Overview struct {
 	Stops        []state.Stop    `json:"stops,omitempty"`
-	Connected    bool            `json:"connected"` // the OpenCode service's event stream is up
+	Connected    bool            `json:"connected"` // at least one server's event stream is up
 	OpenCode     string          `json:"opencode,omitempty"`
+	Servers      []ServerInfo    `json:"servers,omitempty"`
 	DryRun       bool            `json:"dryRun,omitempty"`
 	Listening    []Listener      `json:"listening,omitempty"`
 	ListeningErr string          `json:"listeningErr,omitempty"`
@@ -36,6 +44,13 @@ func (d *Daemon) overview(ctx context.Context) *Overview {
 	ov := &Overview{Connected: d.api != nil, DryRun: d.cfg.DryRun}
 	for _, st := range d.st.Sorted() {
 		ov.Stops = append(ov.Stops, *st)
+	}
+	for _, src := range d.cfg.Sources {
+		info := ServerInfo{Name: src.Name}
+		if api, ok := d.pool.get(src.Name); ok {
+			info.Connected, info.Version = true, api.Version()
+		}
+		ov.Servers = append(ov.Servers, info)
 	}
 	if d.api != nil {
 		ov.OpenCode = d.api.Version()

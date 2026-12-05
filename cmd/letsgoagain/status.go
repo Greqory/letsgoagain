@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -134,7 +135,19 @@ func printStatus(w io.Writer, ov daemon.Overview, running bool, c clock, all boo
 
 func daemonLine(ov daemon.Overview) string {
 	line := "daemon: running, "
-	if ov.Connected {
+	if len(ov.Servers) > 1 {
+		parts := make([]string, len(ov.Servers))
+		for i, sv := range ov.Servers {
+			parts[i] = sv.Name
+			switch {
+			case !sv.Connected:
+				parts[i] += " (not reachable, retrying)"
+			case sv.Version != "":
+				parts[i] += " " + sv.Version
+			}
+		}
+		line += "following OpenCode servers: " + strings.Join(parts, ", ")
+	} else if ov.Connected {
 		line += "connected to OpenCode"
 		if ov.OpenCode != "" {
 			line += " " + ov.OpenCode

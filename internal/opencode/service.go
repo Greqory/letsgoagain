@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Service is the shared OpenCode service as described by its service.json.
@@ -44,4 +45,25 @@ func ReadService(path string) (Service, error) {
 		return Service{}, errors.New("service file has no url or password")
 	}
 	return s, nil
+}
+
+// ReadPasswordFile reads a server password from a file that only its owner may access. The password is
+// never part of an error message.
+func ReadPasswordFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("password file: %w", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("password file %s is readable by others; run: chmod 600 %s", path, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("password file: %w", err)
+	}
+	pw := strings.TrimSpace(string(raw))
+	if pw == "" {
+		return "", fmt.Errorf("password file %s is empty", path)
+	}
+	return pw, nil
 }

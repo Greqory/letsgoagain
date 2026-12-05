@@ -195,3 +195,24 @@ func TestPrintStatusStates(t *testing.T) {
 		}
 	}
 }
+
+func TestDaemonLineWithSeveralServers(t *testing.T) {
+	ov := sampleOverview()
+	ov.Servers = []daemon.ServerInfo{{Name: "service", Connected: true, Version: "2.4.4"}, {Name: "127.0.0.1:4096", Connected: true}, {Name: "127.0.0.1:5000"}}
+	want := "daemon: running, following OpenCode servers: service 2.4.4, 127.0.0.1:4096, 127.0.0.1:5000 (not reachable, retrying)"
+	if got := daemonLine(ov); got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	ov.Servers = ov.Servers[:1]
+	if got := daemonLine(ov); got != "daemon: running, connected to OpenCode 2.3.0" {
+		t.Fatalf("one server: %q", got)
+	}
+}
+
+func TestUnitCarriesTheServerFlags(t *testing.T) {
+	o := serverOpts{urls: urlList{"http://127.0.0.1:4096"}, passwordFile: "/home/me/my dir/pw"}
+	want := `ExecStart=/opt/letsgoagain daemon --server http://127.0.0.1:4096 --server-password-file "/home/me/my dir/pw"` + "\n"
+	if u := unitFile("/opt/letsgoagain", o.flags()...); !strings.Contains(u, want) {
+		t.Fatalf("unit:\n%s", u)
+	}
+}

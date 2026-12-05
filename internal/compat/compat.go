@@ -12,7 +12,7 @@ import (
 // Tested major.minor versions. Raise them after `tools/sandbox/e2e.py` passes against a new OpenCode, or
 // a real limit stop worked with a new meridian.
 const (
-	TestedOpenCode = "2.3"
+	TestedOpenCode = "2.4"
 	TestedMeridian = "1.79"
 )
 

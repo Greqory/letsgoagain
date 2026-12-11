@@ -21,12 +21,12 @@ import (
 const usage = `letsgoagain: let's go again after a Claude usage limit.
 
 Usage:
-  letsgoagain daemon [--dry-run] [--no-notice] [--meridian URL] [--message TEXT]
+  letsgoagain daemon [--dry-run] [--no-notice] [--meridian URL] [--message TEXT] [--no-discover]
                      [--server URL ... --server-password-file FILE]
   letsgoagain status [--all] [--12h] [--no-update-check]
   letsgoagain doctor [--meridian URL]
   letsgoagain resume-now [SESSION_ID | --all]
-  letsgoagain install [--dry-run] [--no-notice] [--server URL ... --server-password-file FILE]
+  letsgoagain install [--dry-run] [--no-notice] [--no-discover] [--server URL ... --server-password-file FILE]
   letsgoagain uninstall
   letsgoagain update [--check]
   letsgoagain version
@@ -118,6 +118,7 @@ func runDaemon(args []string) error {
 		StatePath: filepath.Join(dir, "state.json"),
 		Version:   currentVersion(),
 		Sources:   servers.sources(servicePath),
+		Discover:  servers.discover("/proc", servicePath, opencode.DataDir(os.Getenv)),
 		Quota:     meridian.NewClient(*meridianURL),
 		Log:       logger,
 		DryRun:    *dryRun,

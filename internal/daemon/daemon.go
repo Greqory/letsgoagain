@@ -47,9 +47,12 @@ type versioned interface {
 
 // Config wires a daemon.
 type Config struct {
-	StatePath  string
-	Version    string
-	Sources    []Source // the servers to follow; the first is normally the shared service
+	StatePath string
+	Version   string
+	Sources   []Source // the servers to follow; the first is normally the shared service
+	// Discover lists the servers found on this machine right now (T3 Code's private one); asked at the
+	// start and on every tick. Found servers are followed while they are listed. Nil: none.
+	Discover   func() []Source
 	Quota      Quota
 	Log        *log.Logger
 	DryRun     bool
@@ -87,6 +90,24 @@ type Daemon struct {
 	api      API // the pool while at least one server is connected, else nil
 	msgs     chan any
 	versions map[string]string // per server: the last logged version notes, so a reconnect logs only changes
+	live     map[string]*following
+	gen      int
+}
+
+// following is a source being followed. gen tells its connect loop's messages from those of an earlier
+// loop under the same name (a new process on the same port).
+type following struct {
+	src    Source
+	found  bool // from Discover
+	gen    int
+	cancel context.CancelFunc
+}
+
+// fromLoop is a connect loop's message, tagged with the loop's generation.
+type fromLoop struct {
+	src string
+	gen int
+	msg any
 }
 
 type connected struct {
@@ -111,7 +132,11 @@ func New(cfg Config) (*Daemon, error) {
 	for i, s := range cfg.Sources {
 		names[i] = s.Name
 	}
-	d := &Daemon{cfg: cfg, st: st, pool: newRouter(names), msgs: make(chan any, 64), versions: map[string]string{}}
+	d := &Daemon{cfg: cfg, st: st, pool: newRouter(names), msgs: make(chan any, 64), versions: map[string]string{},
+		live: map[string]*following{}}
+	for _, s := range cfg.Sources {
+		d.live[s.Name] = &following{src: s}
+	}
 	for id, stop := range st.Stops {
 		if stop.Open() {
 			d.pool.setOwner(id, stop.Server)
@@ -128,8 +153,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	d.cfg.Log.Printf("started %s (%s), %d open stops", d.cfg.Version, mode, d.openCount())
 	for _, src := range d.cfg.Sources {
-		go d.connectLoop(ctx, src)
+		d.start(ctx, d.live[src.Name])
 	}
+	d.rediscover(ctx)
 	go d.tickLoop(ctx)
 	for {
 		select {
@@ -168,20 +194,74 @@ func (d *Daemon) tickLoop(ctx context.Context) {
 // continuation shows in the messages by the time it succeeds or fails.
 var eventTypes = []string{opencode.EventExecutionFailed, opencode.EventExecutionSucceeded}
 
-func (d *Daemon) connectLoop(ctx context.Context, src Source) {
+// start runs a connect loop for f; the daemon's goroutine calls it.
+func (d *Daemon) start(ctx context.Context, f *following) {
+	d.gen++
+	f.gen = d.gen
+	var lctx context.Context
+	lctx, f.cancel = context.WithCancel(ctx)
+	go d.connectLoop(lctx, f.src, f.gen)
+}
+
+// rediscover follows the servers Discover lists now and lets go of those it no longer lists.
+func (d *Daemon) rediscover(ctx context.Context) {
+	if d.cfg.Discover == nil {
+		return
+	}
+	listed := d.cfg.Discover()
+	now := map[string]Source{}
+	for _, s := range listed {
+		if f := d.live[s.Name]; f != nil && !f.found {
+			continue // already followed as the service or a --server
+		}
+		now[s.Name] = s
+	}
+	for _, name := range d.pool.names() {
+		f := d.live[name]
+		if f == nil || !f.found {
+			continue
+		}
+		if s, ok := now[name]; ok && s.PID == f.src.PID {
+			delete(now, name)
+			continue
+		}
+		f.cancel()
+		delete(d.live, name)
+		delete(d.versions, name)
+		d.pool.remove(name)
+		d.cfg.Log.Printf("OpenCode server %s (pid %d) is gone, no longer following it", name, f.src.PID)
+		if len(d.pool.connected()) == 0 {
+			d.api = nil
+		}
+	}
+	for _, s := range listed {
+		if _, ok := now[s.Name]; !ok {
+			continue
+		}
+		delete(now, s.Name)
+		f := &following{src: s, found: true}
+		d.live[s.Name] = f
+		d.pool.add(s.Name)
+		d.cfg.Log.Printf("found OpenCode server %s (pid %d), following it", s.Name, s.PID)
+		d.start(ctx, f)
+	}
+}
+
+func (d *Daemon) connectLoop(ctx context.Context, src Source, gen int) {
+	send := func(m any) bool { return d.send(ctx, fromLoop{src.Name, gen, m}) }
 	lastErr := ""
 	for ctx.Err() == nil {
 		api, err := src.Connect()
 		if err == nil {
 			err = api.Events(ctx, eventTypes,
-				func() { lastErr = ""; d.send(ctx, connected{src.Name, api}) },
+				func() { lastErr = ""; send(connected{src.Name, api}) },
 				func(ev opencode.Event) error {
-					if !d.send(ctx, eventMsg{src.Name, ev}) {
+					if !send(eventMsg{src.Name, ev}) {
 						return ctx.Err()
 					}
 					return nil
 				})
-			d.send(ctx, disconnected{src.Name})
+			send(disconnected{src.Name})
 		}
 		if ctx.Err() != nil {
 			return
@@ -198,6 +278,12 @@ func (d *Daemon) connectLoop(ctx context.Context, src Source) {
 }
 
 func (d *Daemon) handle(ctx context.Context, m any) {
+	if l, ok := m.(fromLoop); ok {
+		if f := d.live[l.src]; f == nil || f.gen != l.gen {
+			return // from a loop that was stopped: its server is no longer followed
+		}
+		m = l.msg
+	}
 	switch m := m.(type) {
 	case connected:
 		d.pool.set(m.src, m.api)
@@ -211,6 +297,12 @@ func (d *Daemon) handle(ctx context.Context, m any) {
 		d.scan(ctx)
 	case disconnected:
 		d.pool.set(m.src, nil)
+		if f := d.live[m.src]; f != nil && f.found {
+			d.rediscover(ctx) // it may have exited (T3 Code closed or restarted)
+			if d.live[m.src] == nil {
+				break
+			}
+		}
 		if len(d.pool.connected()) == 0 {
 			d.api = nil
 		} else {
@@ -219,6 +311,7 @@ func (d *Daemon) handle(ctx context.Context, m any) {
 	case eventMsg:
 		d.event(ctx, m.src, m.ev)
 	case tick:
+		d.rediscover(ctx)
 		d.due(ctx)
 	case request:
 		m.reply <- d.control(ctx, m)
@@ -314,7 +407,7 @@ func (d *Daemon) logVersions(ctx context.Context, src string, api Server) {
 	}
 	if !d.noVersion(src) {
 		name := "OpenCode"
-		if len(d.cfg.Sources) > 1 {
+		if len(d.live) > 1 {
 			name += " " + src
 		}
 		add(name, api.Version(), compat.TestedOpenCode)
@@ -338,12 +431,8 @@ func (d *Daemon) logVersions(ctx context.Context, src string, api Server) {
 }
 
 func (d *Daemon) noVersion(src string) bool {
-	for _, s := range d.cfg.Sources {
-		if s.Name == src {
-			return s.NoVersion
-		}
-	}
-	return false
+	f := d.live[src]
+	return f != nil && f.src.NoVersion
 }
 
 // scan finds limit stops that happened while the daemon was not listening.
@@ -498,6 +587,10 @@ func (d *Daemon) resume(ctx context.Context, st *state.Stop, why string) error {
 	}
 	// Before the prompt: a queued notice would otherwise be delivered to the agent along with it.
 	d.clearNotice(ctx, st)
+	via := ""
+	if len(d.live) > 1 {
+		via = " via " + d.pool.viaName(st.SessionID)
+	}
 	if err := d.api.Prompt(ctx, st.SessionID, d.cfg.Message); err != nil {
 		if errors.Is(err, opencode.ErrNotFound) {
 			// The session is listed (Session above), so it is the prompt that is refused: its worktree is gone.
@@ -510,7 +603,7 @@ func (d *Daemon) resume(ctx context.Context, st *state.Stop, why string) error {
 		return d.retryLater(st, err)
 	}
 	st.MarkResumed(now)
-	d.cfg.Log.Printf("%s: resume sent (%s, attempt %d/%d)", d.name(st), why, st.Attempts, state.MaxAttempts)
+	d.cfg.Log.Printf("%s: resume sent%s (%s, attempt %d/%d)", d.name(st), via, why, st.Attempts, state.MaxAttempts)
 	return nil
 }
 

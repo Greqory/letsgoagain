@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/Greqory/letsgoagain/internal/opencode"
@@ -21,6 +22,7 @@ type Server interface {
 type Source struct {
 	Name      string
 	NoVersion bool // the server does not tell its version, so there is nothing to check against compat
+	PID       int  // of a found server's process: a new process under the same name is a new server
 	Connect   func() (Server, error)
 }
 
@@ -37,6 +39,38 @@ type router struct {
 
 func newRouter(order []string) *router {
 	return &router{order: order, apis: map[string]API{}, owner: map[string]string{}}
+}
+
+// add appends a server to the order; a known one stays where it is.
+func (r *router) add(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, n := range r.order {
+		if n == name {
+			return
+		}
+	}
+	r.order = append(r.order, name)
+}
+
+// remove forgets a server that is no longer followed.
+func (r *router) remove(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.apis, name)
+	for i, n := range r.order {
+		if n == name {
+			r.order = append(r.order[:i:i], r.order[i+1:]...)
+			return
+		}
+	}
+}
+
+// names lists the followed servers in order.
+func (r *router) names() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.order...)
 }
 
 func (r *router) set(name string, api API) {
@@ -84,21 +118,45 @@ func (r *router) get(name string) (API, bool) {
 	return a, ok
 }
 
-// candidates lists the connected servers to try for a session: its owner first, then the others.
+// launcherOf is the part of a found server's name before the "@" ("t3code" in "t3code@127.0.0.1:42379");
+// empty for the service and --server ones.
+func launcherOf(name string) string {
+	l, _, ok := strings.Cut(name, "@")
+	if !ok {
+		return ""
+	}
+	return l
+}
+
+// candidates lists the connected servers to try for a session: its owner first, then the others. When the
+// owner is gone (T3 Code starts a new server with a new port on every start), a server from the same
+// launcher comes next, so the session runs again where its app can show it.
 func (r *router) candidates(sessionID string) []API {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []API
-	owner := r.owner[sessionID]
-	if a := r.apis[owner]; a != nil {
-		out = append(out, a)
-	}
-	for _, n := range r.order {
-		if a := r.apis[n]; a != nil && n != owner {
-			out = append(out, a)
-		}
+	for _, n := range r.candidateNames(sessionID) {
+		out = append(out, r.apis[n])
 	}
 	return out
+}
+
+// candidateNames is candidates by name; r.mu must be held.
+func (r *router) candidateNames(sessionID string) []string {
+	owner := r.owner[sessionID]
+	var first, rest []string
+	for _, n := range r.order {
+		switch {
+		case r.apis[n] == nil:
+		case n == owner:
+			first = append([]string{n}, first...)
+		case launcherOf(owner) != "" && launcherOf(n) == launcherOf(owner):
+			first = append(first, n)
+		default:
+			rest = append(rest, n)
+		}
+	}
+	return append(first, rest...)
 }
 
 var errNoServer = errors.New("no OpenCode server connected")
@@ -216,13 +274,24 @@ func (r *router) Active(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// via returns the server that changes a session's state: its owner, else the first connected one.
+// via returns the server that changes a session's state: its owner, else one from the same launcher,
+// else the first connected one.
 func (r *router) via(sessionID string) (API, error) {
 	cands := r.candidates(sessionID)
 	if len(cands) == 0 {
 		return nil, errNoServer
 	}
 	return cands[0], nil
+}
+
+// viaName is the name of the server via picks, for the log.
+func (r *router) viaName(sessionID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := r.candidateNames(sessionID); len(n) > 0 {
+		return n[0]
+	}
+	return ""
 }
 
 func (r *router) Prompt(ctx context.Context, id, text string) error {

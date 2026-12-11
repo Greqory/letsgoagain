@@ -11,7 +11,7 @@ limit resets and then tells the same session to continue. "Let's go again!", eve
 
 It replaces `unsnooze` for one narrow setup, the user's, and does that one well:
 
-- **OpenCode v2** (2.3.0 measured, end-to-end run passes on 2.4.5, 2026-12-05) is the only agent. No Claude Code, Codex or others.
+- **OpenCode v2** (2.3.0 measured, end-to-end run passes on 2.5.1, 2026-12-11) is the only agent. No Claude Code, Codex or others.
 - **Claude Max via the meridian proxy**: the OpenCode plugin `opencode-with-claude` starts meridian
   (`@rynfar/meridian`, 1.79.0 measured) on `127.0.0.1:3456`, and `~/.config/opencode/opencode.json` points
   the `anthropic` provider there. meridian drives Claude Code underneath.
@@ -80,16 +80,27 @@ Out of scope: other agents, other providers, multiple machines, GUI, telemetry, 
 
 One Go program, `letsgoagain`, no OpenCode plugin.
 
-- `letsgoagain daemon [--dry-run] [--server URL ... --server-password-file FILE]`: runs as a systemd user service.
-  1. Follows one or more servers (`daemon.Source`): the shared service (`service.json`, always) and any
-     `--server URL` with `--server-password-file FILE` (user, 2026-12-05: T3 Code starts its own private
-     `opencode serve` per app start, with its own port and password, so its sessions never reach the shared
-     service; its Settings → Providers → OpenCode has a Server URL and password, and the user points it at
-     `opencode.service` on :4096). All servers share **one session database** (measured 2026-12-05: the
-     service and :4096 list the same sessions) but each process has its own event stream and its own
-     "active" set. So `internal/daemon/router.go` reads a session's data from any server, asks **all**
-     of them whether it runs, and sends prompt and notice to the server where the failure event came
-     from (stored as `Stop.Server`, so it survives a restart; if that server is gone, any connected one).
+- `letsgoagain daemon [--dry-run] [--no-discover] [--server URL ... --server-password-file FILE]`: runs as a systemd user service.
+  1. Follows one or more servers (`daemon.Source`): the shared service (`service.json`, always), the
+     **found** ones and any `--server URL` with `--server-password-file FILE`. T3 Code starts its own
+     private `opencode serve --hostname=127.0.0.1 --port=<random>` per app start (parent process `t3code`,
+     password in its environment), so its sessions never reach the shared service. Pointing T3 Code at a
+     fixed server instead (Settings → Providers → OpenCode → Server URL, 2026-12-05) loses T3 Code's own
+     tools such as its built-in browser (user, 2026-12-11), so the daemon finds the servers itself
+     (`opencode.Discover`, `--no-discover` turns it off): every 30 s it reads `/proc` for this user's
+     `opencode serve --port N` processes (not `--service`, `--stdio`) whose environment has
+     `OPENCODE_PASSWORD`, else `OPENCODE_SERVER_PASSWORD` (OpenCode 2.5.1 reads them in that order and
+     otherwise makes up a random one), and whose data dir (`XDG_DATA_HOME`, else `~/.local/share`) is the
+     daemon's own, so a sandbox daemon never finds the user's servers. One already followed as the service
+     or a `--server` (same local port) is left out. A found server is named `<launcher>@<host:port>`
+     (`t3code@127.0.0.1:42379`), followed while its process lives and let go when it is gone; the password
+     is read from `/proc/<pid>/environ` on each connect and never logged. All servers share **one session
+     database** (measured 2026-12-05: the service and :4096 list the same sessions) but each process has
+     its own event stream and its own "active" set. So `internal/daemon/router.go` reads a session's data
+     from any server, asks **all** of them whether it runs, and sends prompt and notice to the server where
+     the failure event came from (stored as `Stop.Server`, so it survives a restart; if that server is
+     gone, a connected one from the same launcher, so a T3 Code session resumes in T3 Code's new server
+     after an app restart; else any connected one).
      Each source reconnects on its own and rereads `service.json` / the password file (mode 600 required)
      each time. Connects to the service, subscribes to `session.execution.failed|succeeded`
      (not `started`: §2, empty executions). Reconnects (re-reading `service.json`) every 30 s when the
@@ -124,7 +135,7 @@ One Go program, `letsgoagain`, no OpenCode plugin.
   hint; exit 1 on a FAIL. Reads only; never prints the service password or meridian's `/health` (it holds
   the account's email).
 - `letsgoagain resume-now [sessionID | --all]`: resume without waiting for the reset.
-- `letsgoagain install [--dry-run] [--no-notice] [--server URL ... --server-password-file FILE]` / `uninstall`: write, enable and remove the systemd user
+- `letsgoagain install [--dry-run] [--no-notice] [--no-discover] [--server URL ... --server-password-file FILE]` / `uninstall`: write, enable and remove the systemd user
   unit (the flags go to the daemon's `ExecStart`); idempotent.
 - `letsgoagain update [--check]` / `version`: replace the binary with the latest GitHub release (checksum
   verified against the release's `checksums.txt`, atomic rename, service restarted); only when the user

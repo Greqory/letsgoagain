@@ -156,8 +156,8 @@ func (d doctor) checkOpenCode(ctx context.Context, svc opencode.Service, report 
 	report("event stream", fail, err.Error())
 }
 
-// checkServers reports the extra OpenCode servers (--server) as the daemon sees them; the shared service
-// is checked above.
+// checkServers reports the other OpenCode servers (found ones such as T3 Code's, and --server) as the
+// daemon sees them; the shared service is checked above.
 func (d doctor) checkServers(report func(string, verdict, string)) {
 	if d.servers == nil {
 		return
@@ -167,10 +167,14 @@ func (d doctor) checkServers(report func(string, verdict, string)) {
 		return
 	}
 	for _, s := range servers[1:] {
+		hint := "wrong URL or password file?"
+		if strings.Contains(s.Name, "@") {
+			hint = "found running, but it does not answer"
+		}
 		if s.Connected {
 			report("OpenCode "+s.Name, pass, "daemon is subscribed to its events")
 		} else {
-			report("OpenCode "+s.Name, fail, "the daemon cannot reach it (wrong URL or password file?); see the log: ~/.local/state/letsgoagain/letsgoagain.log")
+			report("OpenCode "+s.Name, fail, "the daemon cannot reach it ("+hint+"); see the log: ~/.local/state/letsgoagain/letsgoagain.log")
 		}
 	}
 }

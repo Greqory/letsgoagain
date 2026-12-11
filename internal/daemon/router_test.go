@@ -134,3 +134,94 @@ func TestActiveSessionsMergeAcrossServers(t *testing.T) {
 		t.Fatalf("one server failing: %v, %v", ids, err)
 	}
 }
+
+// pump handles the connect loops' messages until the server name is connected.
+func pump(t *testing.T, d *Daemon, ctx context.Context, name string) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-d.msgs:
+			d.handle(ctx, m)
+			if l, ok := m.(fromLoop); ok && l.src == name {
+				if _, ok := l.msg.(connected); ok {
+					return
+				}
+			}
+		case <-timeout:
+			t.Fatalf("%s never connected", name)
+		}
+	}
+}
+
+func TestFoundServersComeAndGo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc, first, second := newFakeAPI(), newFakeAPI(), newFakeAPI()
+	first.sessions, first.messages = svc.sessions, svc.messages
+	second.sessions, second.messages = svc.sessions, svc.messages
+	var listed []Source
+	found := func(name string, pid int, api *fakeAPI) Source {
+		return Source{Name: name, PID: pid, NoVersion: true, Connect: func() (Server, error) { return api, nil }}
+	}
+	now := stopTime.Add(5 * time.Second)
+	logs := &bytes.Buffer{}
+	d, err := New(Config{
+		StatePath: filepath.Join(t.TempDir(), "state.json"),
+		Sources:   []Source{{Name: "service", Connect: func() (Server, error) { return svc, nil }}},
+		Discover:  func() []Source { return listed },
+		Quota:     &fakeQuota{},
+		Log:       log.New(logs, "", 0),
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.handle(ctx, connected{"service", svc})
+
+	// T3 Code starts: its server is found and followed, but not the service once more.
+	listed = []Source{found("service", 1, svc), found("t3code@127.0.0.1:42379", 10, first)}
+	d.handle(ctx, tick{})
+	pump(t, d, ctx, "t3code@127.0.0.1:42379")
+	if ov := d.overview(ctx); len(ov.Servers) != 2 || !ov.Servers[1].Connected || ov.Servers[1].Name != "t3code@127.0.0.1:42379" {
+		t.Fatalf("servers %+v; log:\n%s", ov.Servers, logs)
+	}
+	svc.addFailed("ses_a", "", stopTime)
+	ev := opencode.Event{Type: opencode.EventExecutionFailed}
+	ev.Data.SessionID, ev.Data.Error = "ses_a", json.RawMessage(limitErr)
+	d.handle(ctx, eventMsg{"t3code@127.0.0.1:42379", ev})
+	st := d.st.Stops["ses_a"]
+	if st == nil || st.Server != "t3code@127.0.0.1:42379" {
+		t.Fatalf("stop %+v; log:\n%s", st, logs)
+	}
+
+	// T3 Code restarts: the old server is gone, the new one listens on another port.
+	oldGen := d.live["t3code@127.0.0.1:42379"].gen
+	listed = []Source{found("t3code@127.0.0.1:51000", 11, second)}
+	d.handle(ctx, tick{})
+	if !strings.Contains(logs.String(), "OpenCode server t3code@127.0.0.1:42379 (pid 10) is gone") {
+		t.Fatalf("log:\n%s", logs)
+	}
+	pump(t, d, ctx, "t3code@127.0.0.1:51000")
+	d.handle(ctx, fromLoop{"t3code@127.0.0.1:42379", oldGen, connected{"t3code@127.0.0.1:42379", first}})
+	if names := strings.Join(d.pool.names(), ","); names != "service,t3code@127.0.0.1:51000" {
+		t.Fatalf("following %s", names)
+	}
+
+	// The session's server is gone; the resume goes to the new server of the same app, not the service.
+	now = st.NextAt
+	d.handle(ctx, tick{})
+	if second.promptCount() != 1 || svc.promptCount()+first.promptCount() != 0 {
+		t.Fatalf("prompts: new %d, service %d, old %d; log:\n%s", second.promptCount(), svc.promptCount(), first.promptCount(), logs)
+	}
+	if !strings.Contains(logs.String(), "resume sent via t3code@127.0.0.1:51000 (") {
+		t.Fatalf("log:\n%s", logs)
+	}
+
+	// A new process on the same port is a new server.
+	listed = []Source{found("t3code@127.0.0.1:51000", 12, second)}
+	d.handle(ctx, tick{})
+	if f := d.live["t3code@127.0.0.1:51000"]; f == nil || f.src.PID != 12 {
+		t.Fatalf("live %+v", f)
+	}
+}

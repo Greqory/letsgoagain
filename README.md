@@ -22,7 +22,7 @@ Continue where you left off."**, and carries on. It's like typing it yourself, w
 
 LetsGoAgain is built for one setup and does that one well:
 
-- **[OpenCode](https://opencode.ai) v2** (tested with 2.4.5). `opencode --version` must say 2.x: the
+- **[OpenCode](https://opencode.ai) v2** (tested with 2.5.1). `opencode --version` must say 2.x: the
   plain installer still installs OpenCode 1; OpenCode 2 comes from
   `curl -fsSL https://opencode.ai/v2/install | bash`.
 - **Claude Max through [meridian](https://github.com/rynfar/meridian)**, usually via the
@@ -142,11 +142,20 @@ the session continues, so your agent never sees it. If you don't want the line:
 
 ### Sessions in another app (T3 Code and similar)
 
-Some apps start an OpenCode server of their own instead of using the shared service, so their sessions
-are invisible to LetsGoAgain: `status` shows "no session is running" while they work. (All servers share
-one session database, but each runs, and reports limit stops for, only its own sessions.)
+Some apps start an OpenCode server of their own instead of using the shared service: T3 Code starts a
+new one, on a new port with a new password, every time it starts. (All servers share one session
+database, but each runs, and reports limit stops for, only its own sessions.)
 
-Point the app at one stable server and tell LetsGoAgain about it. For example, a systemd unit that runs
+Nothing to set up: LetsGoAgain finds these servers by itself. Every 30 seconds it looks for your
+`opencode serve --port …` processes that were given their password in their environment (as T3 Code
+does), follows them while they run and lets them go when they exit. Leave the app's own server setting
+alone, so its own tools (T3 Code's built-in browser, for one) keep working. `status` lists the servers
+it follows, named after the app that started them (`t3code@127.0.0.1:42379`), and a resume always goes
+to the server that ran the session; if the app was restarted meanwhile, to the app's new server.
+`--no-discover` (on `install` or `daemon`) turns this off.
+
+A server it can't find this way (another machine, or one whose password isn't in its environment) can
+be named explicitly. For example, a systemd unit that runs
 `opencode serve --hostname 127.0.0.1 --port 4096` with `OPENCODE_SERVER_PASSWORD` set:
 
 1. In the app, set the OpenCode server URL (`http://127.0.0.1:4096`) and that password.
@@ -241,7 +250,7 @@ Start with `letsgoagain doctor`: one line per dependency, and a hint for each on
 
 ```
 ok    letsgoagain      v0.2.0 (/home/you/.local/bin/letsgoagain)
-ok    OpenCode         http://127.0.0.1:49374, OpenCode 2.4.5 (tested: 2.4)
+ok    OpenCode         http://127.0.0.1:49374, OpenCode 2.5.1 (tested: 2.5)
 ok    event stream     subscribed
 ok    meridian         meridian 1.79.0 (tested: 1.79); five_hour 51% (resets Sat 15:29); seven_day 65% (resets Mon 02:59)
 ok    service          active

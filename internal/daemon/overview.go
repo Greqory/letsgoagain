@@ -45,9 +45,9 @@ func (d *Daemon) overview(ctx context.Context) *Overview {
 	for _, st := range d.st.Sorted() {
 		ov.Stops = append(ov.Stops, *st)
 	}
-	for _, src := range d.cfg.Sources {
-		info := ServerInfo{Name: src.Name}
-		if api, ok := d.pool.get(src.Name); ok {
+	for _, name := range d.pool.names() {
+		info := ServerInfo{Name: name}
+		if api, ok := d.pool.get(name); ok {
 			info.Connected, info.Version = true, api.Version()
 		}
 		ov.Servers = append(ov.Servers, info)

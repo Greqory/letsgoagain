@@ -727,19 +727,19 @@ func TestVersionNotes(t *testing.T) {
 		t.Fatalf("log:\n%s", h.log)
 	}
 	h.log.Reset()
-	h.api.version, h.quota.version = "2.4.0", "1.79.0"
+	h.api.version, h.quota.version = "2.5.0", "1.79.0"
 	h.d.handle(context.Background(), connected{"service", h.api})
-	if got := h.log.String(); !strings.Contains(got, "OpenCode 2.4.0 (tested: 2.4)") || !strings.Contains(got, "meridian 1.79.0 (tested: 1.79)") || strings.Contains(got, "warning") {
+	if got := h.log.String(); !strings.Contains(got, "OpenCode 2.5.0 (tested: 2.5)") || !strings.Contains(got, "meridian 1.79.0 (tested: 1.79)") || strings.Contains(got, "warning") {
 		t.Fatalf("tested versions:\n%s", got)
 	}
 	h.log.Reset()
 	h.d.handle(context.Background(), connected{"service", h.api})
-	if strings.Contains(h.log.String(), "OpenCode 2.4.0") {
+	if strings.Contains(h.log.String(), "OpenCode 2.5.0") {
 		t.Fatalf("a reconnect with the same versions logged them again:\n%s", h.log)
 	}
-	h.api.version = "2.5.1"
+	h.api.version = "2.6.1"
 	h.d.handle(context.Background(), connected{"service", h.api})
-	if !strings.Contains(h.log.String(), "warning: OpenCode 2.5.1 is newer than the tested 2.4") {
+	if !strings.Contains(h.log.String(), "warning: OpenCode 2.6.1 is newer than the tested 2.5") {
 		t.Fatalf("newer version:\n%s", h.log)
 	}
 }

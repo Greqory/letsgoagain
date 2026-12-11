@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 type serverOpts struct {
 	urls         urlList
 	passwordFile string
+	noDiscover   bool
 }
 
 type urlList []string
@@ -28,6 +30,7 @@ func (l *urlList) Set(v string) error { *l = append(*l, v); return nil }
 func (o *serverOpts) register(fs *flag.FlagSet) {
 	fs.Var(&o.urls, "server", "URL of an extra OpenCode server to follow (repeatable), e.g. http://127.0.0.1:4096")
 	fs.StringVar(&o.passwordFile, "server-password-file", "", "file (mode 600) with the password of the --server servers")
+	fs.BoolVar(&o.noDiscover, "no-discover", false, "do not look for other \"opencode serve\" processes (such as T3 Code's)")
 }
 
 func (o serverOpts) validate() error {
@@ -55,7 +58,59 @@ func (o serverOpts) flags() []string {
 	if o.passwordFile != "" {
 		out = append(out, "--server-password-file", systemdQuote(o.passwordFile))
 	}
+	if o.noDiscover {
+		out = append(out, "--no-discover")
+	}
 	return out
+}
+
+// discover finds the other `opencode serve` processes that share this user's sessions, such as the one
+// T3 Code starts with a new port and password on every start; nil with --no-discover. A server already
+// followed as the service or a --server (same local port) is left out.
+func (o serverOpts) discover(procDir, servicePath, dataDir string) func() []daemon.Source {
+	if o.noDiscover {
+		return nil
+	}
+	return func() []daemon.Source {
+		known := map[string]bool{}
+		if s, err := opencode.ReadService(servicePath); err == nil {
+			known[localPort(s.URL)] = true
+		}
+		for _, u := range o.urls {
+			known[localPort(u)] = true
+		}
+		var out []daemon.Source
+		for _, f := range opencode.Discover(procDir, dataDir) {
+			if p := localPort(f.URL); p != "" && known[p] {
+				continue
+			}
+			f := f
+			out = append(out, daemon.Source{Name: f.Name(), NoVersion: true, PID: f.PID, Connect: func() (daemon.Server, error) {
+				pw, err := opencode.ProcessPassword(procDir, f.PID)
+				if err != nil {
+					return nil, err
+				}
+				return opencode.NewClient(opencode.Service{URL: f.URL, Password: pw}), nil
+			}})
+		}
+		return out
+	}
+}
+
+// localPort is the port of a URL on this machine, else "".
+func localPort(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	switch h := u.Hostname(); {
+	case h == "localhost", h == "0.0.0.0", h == "::":
+	default:
+		if ip := net.ParseIP(h); ip == nil || !ip.IsLoopback() {
+			return ""
+		}
+	}
+	return u.Port()
 }
 
 // sources lists the shared service first, then the extra servers. Each source reads its service.json or
